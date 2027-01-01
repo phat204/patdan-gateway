@@ -2,6 +2,7 @@ import { ZALO_BOT_TOKEN, ZALO_REACTION_ENABLED, ZALO_REACTION_METHOD } from "./c
 import { setApiHealth } from "./storage.js";
 
 const ZALO_DRY_RUN = String(process.env.ZALO_DRY_RUN || "").toLowerCase() === "true";
+const ZALO_MENTION_MODE = String(process.env.ZALO_MENTION_MODE || "off").trim().toLowerCase();
 
 export const REACTION_MAP = {
     // Cảm xúc cơ bản & tương tác
@@ -92,10 +93,31 @@ const REACTION_ALIASES = {
     bxh: "trophy",
 };
 
+const REACTION_DEDUPE_TTL_MS = 10_000;
+const recentReactions = new Map();
+
+function resolveCalendarReactionKey(dayRaw) {
+    const day = Number(dayRaw);
+    if (!Number.isInteger(day) || day < 1 || day > 31) return "confetti";
+    if (day === 1) return "confetti";
+    if (day >= 25) return "party";
+    return "clap";
+}
+
 export function resolveReactionKey(key = "like") {
-    const k = String(key || "like").trim().toLowerCase();
-    if (REACTION_MAP[k]) return k;
-    if (REACTION_ALIASES[k] && REACTION_MAP[REACTION_ALIASES[k]]) return REACTION_ALIASES[k];
+    const raw = String(key || "like").trim().toLowerCase();
+    if (!raw) return "like";
+
+    const calMatch = raw.match(/^(?:cal|calendar|day)[_-]?([1-9]|[12][0-9]|3[01])$/);
+    if (calMatch) {
+        return resolveCalendarReactionKey(calMatch[1]);
+    }
+
+    if (REACTION_MAP[raw]) return raw;
+
+    const aliased = REACTION_ALIASES[raw];
+    if (aliased && REACTION_MAP[aliased]) return aliased;
+
     return "like";
 }
 
@@ -154,7 +176,12 @@ export function pickReaction({ role = "client", kind = "chat", text = "", win = 
         return "sweat";
     }
 
-    if (kind === "checkin") return "confetti";
+    if (kind === "checkin") {
+        const vnDay = Number(
+            new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", day: "numeric" }).format(new Date())
+        );
+        return resolveCalendarReactionKey(vnDay);
+    }
     if (kind === "th") return "kiss";
     if (/(rofl|vãi chưởng|cười xỉu|bể bụng)/i.test(lower)) return "rofl";
     if (/(haha|hihi|hehe|lầy|mặn|cười|vui|đùa)/i.test(lower)) return "haha";
@@ -169,6 +196,57 @@ export function pickReaction({ role = "client", kind = "chat", text = "", win = 
         return role === "family" || role === "friend" || role === "owner" ? "care" : "tym";
     }
     return role === "owner" ? "salute" : "like";
+}
+
+function shouldSkipDuplicateReaction(chatId, messageId, reactionCode) {
+    const now = Date.now();
+    const dedupeKey = `${chatId}:${messageId}:${reactionCode}`;
+    const prevAt = recentReactions.get(dedupeKey) || 0;
+    if (now - prevAt < REACTION_DEDUPE_TTL_MS) return true;
+
+    recentReactions.set(dedupeKey, now);
+    if (recentReactions.size > 500) {
+        for (const [k, ts] of recentReactions.entries()) {
+            if (now - ts >= REACTION_DEDUPE_TTL_MS) recentReactions.delete(k);
+        }
+    }
+    return false;
+}
+
+function buildMentionFields({ mentionUserId, mentionName, text }) {
+    if (!mentionUserId || !mentionName || ZALO_MENTION_MODE === "off") return {};
+    const tag = `@${mentionName}`;
+    const offset = text.indexOf(tag);
+    if (offset < 0) return {};
+
+    if (ZALO_MENTION_MODE === "entities") {
+        return {
+            entities: [
+                {
+                    type: "mention",
+                    offset,
+                    length: tag.length,
+                    user_id: String(mentionUserId),
+                },
+            ],
+        };
+    }
+
+    if (ZALO_MENTION_MODE === "mentions") {
+        return {
+            mentions: [
+                {
+                    id: String(mentionUserId),
+                    user_id: String(mentionUserId),
+                    name: String(mentionName),
+                    offset,
+                    length: tag.length,
+                },
+            ],
+        };
+    }
+
+    return {};
 }
 
 export async function callZaloApi(method, payload, { trackHealth = true } = {}) {
@@ -208,13 +286,20 @@ export async function sendReaction(chatId, messageId, reactionKey = "like") {
 
     const resolvedKey = resolveReactionKey(reactionKey);
     const meta = REACTION_MAP[resolvedKey] || REACTION_MAP.like;
+    const chatStr = String(chatId);
+    const msgStr = String(messageId);
+
+    if (shouldSkipDuplicateReaction(chatStr, msgStr, meta.code)) {
+        return { ok: true, deduped: true };
+    }
+
     const method = (ZALO_REACTION_METHOD || "sendReaction").trim();
 
     return callZaloApi(
         method,
         {
-            chat_id: String(chatId),
-            message_id: String(messageId),
+            chat_id: chatStr,
+            message_id: msgStr,
             reaction: meta.code,
             type: meta.code,
         },
@@ -246,11 +331,21 @@ export async function sendText(chatId, text, options = {}) {
             text: part,
         };
         if (replyToMessageId) {
-            payload.reply_to_message_id = String(replyToMessageId);
-            payload.quote_message_id = String(replyToMessageId);
+            const msgId = String(replyToMessageId);
+            payload.reply_to_message_id = msgId;
+            payload.quote_message_id = msgId;
+        }
+        if (idx === 0) {
+            Object.assign(payload, buildMentionFields({ mentionUserId, mentionName, text: part }));
         }
 
-        const r = await callZaloApi("sendMessage", payload);
+        let r = await callZaloApi("sendMessage", payload);
+        if (!r.ok && [400, 422].includes(Number(r.error_code)) && (payload.entities || payload.mentions)) {
+            const fallbackPayload = { ...payload };
+            delete fallbackPayload.entities;
+            delete fallbackPayload.mentions;
+            r = await callZaloApi("sendMessage", fallbackPayload);
+        }
         if (!r.ok && [410, 422, 429].includes(Number(r.error_code))) break;
     }
 }

@@ -129,6 +129,68 @@ async function run() {
             text: ".bot",
         })
     );
+
+    // 0. Nhóm: tag bot rõ ràng cho .menu & .game
+    await sendCase(
+        "group_menu_mention",
+        buildPayload({
+            messageId: `msg_${ts}_0a`,
+            userId: "user_guest_01",
+            name: "Minh",
+            text: "@Bot Pat Dan .menu",
+        })
+    );
+    await sendCase(
+        "group_game_mention",
+        buildPayload({
+            messageId: `msg_${ts}_0b`,
+            userId: "user_guest_01",
+            name: "Minh",
+            text: "@Bot Pat Dan .game",
+        })
+    );
+
+    // 2b. Điểm danh lần 1 & lần 2 (kiểm tra lịch theo ngày VN + chống trùng ngày)
+    await sendCase(
+        "checkin_first",
+        buildPayload({
+            messageId: `msg_${ts}_dd1`,
+            userId: "user_guest_01",
+            name: "Minh",
+            text: "@Bot Pat Dan .dd",
+        })
+    );
+    await sendCase(
+        "checkin_repeat",
+        buildPayload({
+            messageId: `msg_${ts}_dd2`,
+            userId: "user_guest_01",
+            name: "Minh",
+            text: "@Bot Pat Dan .dd",
+        })
+    );
+
+    // 2c. Guest gọi lệnh Owner -> phải bị chặn
+    await sendCase(
+        "guest_owner_cmd_blocked",
+        buildPayload({
+            messageId: `msg_${ts}_own1`,
+            userId: "user_guest_01",
+            name: "Minh",
+            text: "@Bot Pat Dan .status",
+        })
+    );
+
+    // 2d. Thoát game
+    await sendCase(
+        "game_exit",
+        buildPayload({
+            messageId: `msg_${ts}_exit`,
+            userId: "user_guest_01",
+            name: "Minh",
+            text: "@Bot Pat Dan .game off",
+        })
+    );
 }
 
 run().catch((err) => {

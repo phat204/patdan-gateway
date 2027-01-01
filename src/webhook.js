@@ -18,11 +18,20 @@ import {
     getRole,
     touchUserSeen,
 } from "./storage.js";
-import { sendText, extractMessageMeta, pickReaction as basePickReaction } from "./zalo.js";
+import {
+    sendText,
+    extractMessageMeta,
+    pickReaction as basePickReaction,
+    resolveReactionKey,
+} from "./zalo.js";
 import { askGemini } from "./gemini.js";
 import { handleGameCommand, buildGameMenuText } from "./games/index.js";
 import { setGameActive } from "./games/common.js";
 import { handleWeather, handleFx, handlePlate, handleNews, handleDownloader } from "./tools.js";
+
+// Đổi thành false nếu muốn gõ .menu / .game không cần tag bot trong nhóm
+const REQUIRE_BOT_MENTION_IN_GROUP =
+    String(process.env.REQUIRE_BOT_MENTION_IN_GROUP || "true").toLowerCase() === "true";
 
 function isAuthorized(req) {
     if (!WEBHOOK_SECRET) return true;
@@ -55,14 +64,42 @@ function formatUptime(ms) {
 function buildMenuText(role) {
     const lines = [
         "MENU BOT PAT DAN",
-        "- .menu | .bot | .info",
-        "- .game / .g (rồi gõ .dd .coin .stats .bxh .tx .kbb .ds .nt .rst .exit)",
-        "- .wx <tp> | .fx [USD] | .plate <bs> | .news | .dl <link> | .th",
+        "- .menu : Xem danh sách & giải thích lệnh",
+        "- .bot : Model, uptime, thống kê lưu & webhook",
+        "- .info : ID, vai trò, số dư xu & lần thấy gần nhất",
+        "- .game / .g : Vào/thoát game (.dd, .coin, .stats, .bxh, .tx Tài Xỉu, .kbb kéo búa bao, .ds Đoán số, .nt Nối từ, .rst, .exit)",
+        "- .wx <tp> : Thời tiết thành phố",
+        "- .fx [USD] : Tỷ giá quy đổi VND",
+        "- .plate <bs> : Tra cứu biển số / phạt nguội",
+        "- .news : Tin tức mới",
+        "- .dl <link> : Hỗ trợ tải media theo link",
+        "- .th : Thả thính ngắn gọn",
     ];
     if (role === "owner") {
-        lines.push("- Owner: .status .addfr .delfr .addfam .delfam .mute .unmute .roles .ib");
+        lines.push(
+            "- Owner: .status (sức khỏe hệ thống), .addfr/.delfr (bạn), .addfam/.delfam (người thân), .mute/.unmute, .roles, .ib (inbox)"
+        );
     }
     return lines.join("\n");
+}
+
+function isBotMentioned(rawText, msg, body) {
+    if (/@\S+/.test(rawText)) return true;
+    const entities = msg?.entities || body?.entities || [];
+    return Array.isArray(entities) && entities.some((e) => e?.type === "mention");
+}
+
+function getVnDay(date = new Date()) {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        day: "numeric",
+    }).formatToParts(date);
+    return Number(parts.find((p) => p.type === "day")?.value || date.getDate());
+}
+
+function getCheckinReaction() {
+    const day = getVnDay();
+    return resolveReactionKey(`cal_${day}`);
 }
 
 function pickRichReaction(opts = {}) {
@@ -76,33 +113,56 @@ function pickRichReaction(opts = {}) {
     } = opts;
     const lower = String(text || "").toLowerCase();
 
-    if (kind === "game") {
+    let picked = "like";
+
+    if (kind === "checkin") {
+        picked = getCheckinReaction();
+    } else if (kind === "th") {
+        picked = "kiss";
+    } else if (kind === "game") {
         if (isNoiTu && win) {
-            if (chainLen >= 20) return "party";
-            if (chainLen >= 10) return "fire";
-            if (chainLen >= 5) return "tym";
-            return "clap";
+            if (chainLen >= 25) picked = "rocket";
+            else if (chainLen >= 15) picked = "hundred";
+            else if (chainLen >= 10) picked = "fire";
+            else if (chainLen >= 5) picked = "sparkles";
+            else picked = "clap";
+        } else if (win) {
+            picked = chainLen >= 5 ? "fire" : "tym";
+        } else if (lower.includes("hòa")) {
+            picked = "shrug";
+        } else if (lower.includes("trùng")) {
+            picked = "rofl";
+        } else if (lower.includes("mất chuỗi") || lower.includes("không hợp lệ")) {
+            picked = "skull";
+        } else {
+            picked = "sweat";
         }
-        if (win) return chainLen >= 5 ? "fire" : "tym";
-        if (lower.includes("hòa") || lower.includes("trùng")) return "haha";
-        if (lower.includes("mất chuỗi") || lower.includes("không hợp lệ")) return "sad";
-        return "like";
+    } else if (/(rofl|vãi chưởng|cười xỉu|bể bụng)/i.test(lower)) {
+        picked = "rofl";
+    } else if (/(haha|hihi|hehe|lầy|mặn|cười|vui|đùa)/i.test(lower)) {
+        picked = "haha";
+    } else if (/(chúc mừng|win|đỉnh|siêu|bá đạo|vip|pro)/i.test(lower)) {
+        picked = "fire";
+    } else if (/(ok|ổn|chuẩn|đồng ý|duyệt|ngon)/i.test(lower)) {
+        picked = "check";
+    } else if (/(cảm ơn|thanks|xin lỗi|mong|hy vọng)/i.test(lower)) {
+        picked = "pray";
+    } else if (/(wow|ủa|thật à|kinh|vãi)/i.test(lower)) {
+        picked = "shock";
+    } else if (/(tại sao|hỏi|nghi vấn|suy nghĩ|hmm)/i.test(lower)) {
+        picked = "think";
+    } else if (/(buồn|chán|khóc|toang|fail|lỗi)/i.test(lower)) {
+        picked = "cry";
+    } else if (/(bực|tức|điên|cáu)/i.test(lower)) {
+        picked = "rage";
+    } else if (/(yêu|thương|nhớ)/i.test(lower)) {
+        picked = role === "family" || role === "friend" || role === "owner" ? "care" : "tym";
+    } else {
+        const fallback = basePickReaction?.({ role, kind, text, win, chainLen });
+        picked = fallback || (role === "owner" ? "salute" : "like");
     }
 
-    if (kind === "checkin") return "party";
-    if (kind === "th") return "tym";
-    if (/(haha|hihi|hehe|lầy|mặn|cười|vui|đùa)/i.test(lower)) return "haha";
-    if (/(chúc mừng|win|đỉnh|siêu|bá đạo|vip|pro)/i.test(lower)) return "fire";
-    if (/(ok|ổn|chuẩn|đồng ý|duyệt|ngon)/i.test(lower)) return "ok";
-    if (/(cảm ơn|thanks|xin lỗi|mong|hy vọng)/i.test(lower)) return "pray";
-    if (/(wow|ủa|thật à|kinh|vãi)/i.test(lower)) return "wow";
-    if (/(buồn|chán|khóc|toang|fail|lỗi)/i.test(lower)) return "sad";
-    if (/(cảm ơn|yêu|thương)/i.test(lower)) {
-        return role === "family" || role === "friend" || role === "owner" ? "tym" : "clap";
-    }
-
-    const fallback = basePickReaction?.({ role, kind, text, win });
-    return fallback || "like";
+    return resolveReactionKey(picked);
 }
 
 function isNoiTuCommand(text) {
@@ -147,7 +207,8 @@ export async function handleWebhook(req, res) {
         ).trim();
 
         const cleaned = rawText
-            .replace(/^@[^\s]+(?:\s+[^\s]+){0,4}(?=\s+(?:tóm\s*tắt|\.|[a-zà-ỹ0-9]))/i, "")
+            .replace(/^@[^\s]+(?:\s+[^\s]+){0,4}?(?=\s+(?:\.|tóm\s*tắt))/i, "")
+            .replace(/^@[^\s]+(?:\s+[^\s]+){0,4}(?=\s+[a-zà-ỹ0-9])/i, "")
             .trim();
 
         const OWNER_ONLY_CMDS = /^\.(?:addfr|delfr|addfam|delfam|mute|unmute|roles|ib|status)(?:\s|$)/i;
@@ -217,8 +278,15 @@ export async function handleWebhook(req, res) {
             }
         }
 
-        const hasMention = /@\S+/.test(rawText) || Boolean(quotedText);
-        if (!isPrivate && !cleaned.startsWith(".") && !hasMention) return res.send("OK");
+        const hasMention = isBotMentioned(rawText, msg, body);
+        const hasQuote = Boolean(quotedText);
+        if (!isPrivate) {
+            if (REQUIRE_BOT_MENTION_IN_GROUP) {
+                if (!hasMention && !hasQuote) return res.send("OK");
+            } else if (!cleaned.startsWith(".") && !hasMention && !hasQuote) {
+                return res.send("OK");
+            }
+        }
         if (role !== "owner" && state.muted.has(userId)) return res.send("OK");
 
         if (/^\.menu$/i.test(cleaned)) {
@@ -250,13 +318,14 @@ export async function handleWebhook(req, res) {
             return res.send("OK");
         }
 
-        const mGame = cleaned.match(/^\.(?:g|game)(?:\s+(on|off|start|stop|[\s\S]+))?$/i);
+        const normalizedCmd = cleaned.replace(/\s+/g, " ").trim();
+        const mGame = normalizedCmd.match(/^\.(?:g|game)(?:\s+(on|off|stop|exit|start|[\s\S]+))?$/i);
         if (mGame) {
             const arg = (mGame[1] || "").trim();
-            if (/^(off|stop)$/i.test(arg)) {
+            if (/^(off|stop|exit)$/i.test(arg)) {
                 setGameActive(chatId, userId, false);
                 saveData();
-                await sendText(chatId, "🛑 Đã thoát chế độ game.", { ...replyCtx, reaction: "like" });
+                await sendText(chatId, "🛑 Đã thoát chế độ game.", { ...replyCtx, reaction: "wave" });
                 return res.send("OK");
             }
             if (!arg || /^(on|start)$/i.test(arg)) {

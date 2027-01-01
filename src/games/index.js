@@ -16,6 +16,37 @@ import { runNoiTu } from "./noitu.js";
 
 const ALWAYS_ALLOWED = new Set(["dd", "diemdanh", "coin", "bxh", "stats", "tt"]);
 
+const CALENDAR_DAY_BADGES = {
+    1: "1️⃣",
+    2: "2️⃣",
+    3: "3️⃣",
+    4: "4️⃣",
+    5: "5️⃣",
+    6: "6️⃣",
+    7: "7️⃣",
+    8: "8️⃣",
+    9: "9️⃣",
+    10: "🔟",
+};
+
+function getCheckinCalendarMeta(todayKey) {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        day: "numeric",
+        month: "numeric",
+    }).formatToParts(new Date());
+
+    const dayFromKey = Number(String(todayKey || "").match(/(\d{1,2})$/)?.[1] || 0);
+    const day = dayFromKey || Number(parts.find((p) => p.type === "day")?.value || 1);
+    const month = Number(parts.find((p) => p.type === "month")?.value || 1);
+    const dayBadge = CALENDAR_DAY_BADGES[day] || `[${day}]`;
+
+    return {
+        label: `📅 ${dayBadge} (${day}/${month})`,
+        reaction: day === 1 ? "confetti" : day >= 25 ? "party" : "clap",
+    };
+}
+
 export function buildGameMenuText(coins) {
     return [
         `🎮 Đã vào game (${coins} xu)`,
@@ -83,13 +114,14 @@ export async function handleGameCommand(chatId, userId, argsText, replyCtx = {})
     if (sub === "dd" || sub === "diemdanh") {
         const today = getVnDateKey();
         const id = String(userId);
+        const cal = getCheckinCalendarMeta(today);
         if (state.checkins[id] === today) {
-            return sendText(chatId, `📅 Đã điểm danh · ${coins} xu`, buildReplyOptions(replyCtx, { reaction: "ok" }));
+            return sendText(chatId, `${cal.label} Đã điểm danh · ${coins} xu`, buildReplyOptions(replyCtx, { reaction: "ok" }));
         }
         state.checkins[id] = today;
         const after = addCoins(userId, 200);
         saveData();
-        return sendText(chatId, `📅 +200 (${after} xu)`, buildReplyOptions(replyCtx, { reaction: "confetti" }));
+        return sendText(chatId, `${cal.label} +200 (${after} xu)`, buildReplyOptions(replyCtx, { reaction: cal.reaction }));
     }
 
     if (!ALWAYS_ALLOWED.has(sub) && !isGameActive(chatId, userId)) {
