@@ -191,7 +191,6 @@ function buildMenuText() {
         "- .news : Tin tức (cần API)",
         "- .dl <link> : Tải video (cần API)",
         "- .thathinh : Thả thính AI",
-        "- .chat <nội dung> : Hỏi Gemini trực tiếp",
         "- Owner: .themban .xoaban .themnguoithan .xoanguoithan .mute .unmute .listrole .inbox",
     ].join("\n");
 }
@@ -518,9 +517,7 @@ app.post("/webhook", async (req, res) => {
             saveData();
         }
 
-        const mChat = cleaned.match(/^\.chat(?:\s+([\s\S]+))?$/i);
-        const corePrompt = mChat ? (mChat[1] || "Xin chào").trim() : cleaned;
-        const prompt = quotedText ? `${corePrompt || "Tóm tắt"}\n\n[Quoted]:\n${quotedText}` : corePrompt;
+        const prompt = quotedText ? `${cleaned || "Tóm tắt"}\n\n[Quoted]:\n${quotedText}` : cleaned;
         const reply = await askGemini(role, userId, prompt);
         await sendText(chatId, reply);
         return res.send("OK");
